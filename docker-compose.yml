@@ -1,0 +1,106 @@
+# =============================================
+# HireIQ — Docker Compose (Production)
+# PostgreSQL + Redis + FastAPI + Streamlit
+# =============================================
+
+version: "3.9"
+
+services:
+  # --- FastAPI Backend ---
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hireiq-api
+    command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --workers 2
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://hireiq:hireiq_secret@postgres:5432/hireiq
+      - DATABASE_URL_SYNC=postgresql://hireiq:hireiq_secret@postgres:5432/hireiq
+      - REDIS_URL=redis://redis:6379/0
+      - CHROMA_PERSIST_DIR=/app/data/chroma
+      - STORAGE_DIR=/app/storage/resumes
+      - PYTHONPATH=/app
+    volumes:
+      - chroma_data:/app/data/chroma
+      - resume_storage:/app/storage/resumes
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - hireiq-network
+
+  # --- Streamlit Frontend ---
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hireiq-frontend
+    command: streamlit run frontend/app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
+    ports:
+      - "8501:8501"
+    environment:
+      - API_URL=http://api:8000
+      - PYTHONPATH=/app
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks:
+      - hireiq-network
+
+  # --- PostgreSQL ---
+  postgres:
+    image: postgres:16-alpine
+    container_name: hireiq-postgres
+    environment:
+      POSTGRES_DB: hireiq
+      POSTGRES_USER: hireiq
+      POSTGRES_PASSWORD: hireiq_secret
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hireiq -d hireiq"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - hireiq-network
+
+  # --- Redis ---
+  redis:
+    image: redis:7-alpine
+    container_name: hireiq-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - hireiq-network
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  chroma_data:
+    driver: local
+  resume_storage:
+    driver: local
+
+networks:
+  hireiq-network:
+    driver: bridge
